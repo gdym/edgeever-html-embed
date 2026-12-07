@@ -15,7 +15,7 @@ async function mountEmbed(context, container, embed) {
   container.innerHTML = "";
   const height =
     (embed.data && typeof embed.data.height === "number" && embed.data.height) ||
-    (await context.settings.get("defaultHeight")) ||
+    (await context.settings.get("default-height")) ||
     640;
 
   const wrap = el(
