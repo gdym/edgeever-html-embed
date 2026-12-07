@@ -1,8 +1,15 @@
 // HTML 交互块 — EdgeEver plugin
 // Renders an HTML attachment of the current note as an interactive
 // embedded block (sandboxed iframe running the single-file HTML page).
+//
+// v1.0.3: load via Blob URL instead of srcdoc. In sandboxed srcdoc
+// frames, in-page anchor (fragment) navigation can reload the frame
+// into a blank document; Blob URL documents handle fragment
+// navigation in-document. Also guards against host re-mount races
+// (stale async mounts abort) and adds reload / height controls.
 
 const EMBED_TYPE = "html";
+let mountSeq = 0;
 
 function el(tag, style, text) {
   const node = document.createElement(tag);
@@ -11,12 +18,22 @@ function el(tag, style, text) {
   return node;
 }
 
+function btn(label) {
+  return el(
+    "button",
+    "cursor:pointer;border:1px solid rgba(0,0,0,.18);background:transparent;border-radius:6px;padding:2px 10px;font-size:12px;color:inherit;",
+    label
+  );
+}
+
 async function mountEmbed(context, container, embed) {
+  const seq = ++mountSeq;
   container.innerHTML = "";
-  const height =
+  const baseHeight =
     (embed.data && typeof embed.data.height === "number" && embed.data.height) ||
     (await context.settings.get("default-height")) ||
     640;
+  if (seq !== mountSeq) return () => {};
 
   const wrap = el(
     "div",
@@ -28,14 +45,22 @@ async function mountEmbed(context, container, embed) {
   );
   const title = el("span", "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", embed.title || "HTML 交互块");
   const status = el("span", "opacity:.75;", "加载中…");
-  const fullBtn = el("button", "cursor:pointer;border:1px solid rgba(0,0,0,.18);background:transparent;border-radius:6px;padding:2px 10px;font-size:12px;color:inherit;", "全屏");
-  bar.append(title, status, fullBtn);
+  const tallBtn = btn("加高");
+  const reloadBtn = btn("重新加载");
+  const fullBtn = btn("全屏");
+  bar.append(title, status, tallBtn, reloadBtn, fullBtn);
 
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-scripts allow-popups");
-  frame.style.cssText = `display:block;width:100%;height:${height}px;border:0;background:#fff;`;
+  frame.style.cssText = `display:block;width:100%;height:${baseHeight}px;border:0;background:#fff;`;
   frame.title = embed.title || "HTML embed";
 
+  let tall = false;
+  tallBtn.addEventListener("click", () => {
+    tall = !tall;
+    frame.style.height = tall ? "1100px" : `${baseHeight}px`;
+    tallBtn.textContent = tall ? "标准高" : "加高";
+  });
   fullBtn.addEventListener("click", () => {
     if (frame.requestFullscreen) frame.requestFullscreen();
   });
@@ -43,19 +68,30 @@ async function mountEmbed(context, container, embed) {
   wrap.append(bar, frame);
   container.append(wrap);
 
-  try {
-    const blob = await context.resources.read(embed.resourceId);
-    const html = await blob.text();
-    frame.srcdoc = html;
-    status.textContent = "";
-  } catch (err) {
-    status.textContent = "读取附件失败";
-    frame.srcdoc =
-      "<p style='font-family:sans-serif;padding:16px;color:#b00;'>无法读取 HTML 附件（可能已被删除）。请重新上传附件后删除此块再插入。</p>";
+  let objectUrl = null;
+  async function load() {
+    status.textContent = "加载中…";
+    try {
+      const blob = await context.resources.read(embed.resourceId);
+      if (seq !== mountSeq) return;
+      const htmlBlob = new Blob([await blob.text()], { type: "text/html" });
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = URL.createObjectURL(htmlBlob);
+      frame.src = objectUrl;
+      status.textContent = "";
+    } catch (err) {
+      if (seq !== mountSeq) return;
+      status.textContent = "读取附件失败";
+      frame.srcdoc =
+        "<p style='font-family:sans-serif;padding:16px;color:#b00;'>无法读取 HTML 附件（可能已被删除）。请重新上传附件后删除此块再插入。</p>";
+    }
   }
+  reloadBtn.addEventListener("click", load);
+  await load();
 
   return () => {
-    frame.srcdoc = "";
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    frame.removeAttribute("src");
     container.innerHTML = "";
   };
 }
